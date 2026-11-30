@@ -1,0 +1,17 @@
+name: Verify Windows Actions dispatch
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  windows-probe:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Confirm Windows hosted runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
+            throw 'Expected a GitHub-hosted Windows runner.'
+          }
+          [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
