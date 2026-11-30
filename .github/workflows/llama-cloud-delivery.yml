@@ -1,0 +1,81 @@
+name: Test llama.cpp Windows CPU delivery
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Package pinned release and test offline inference
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source='https://github.com/ggml-org/llama.cpp'
+          $version='v1.1.0'
+          Invoke-WebRequest "$source/releases/download/$version/nightly-tag.txt" -OutFile tag.txt
+          if((Get-Content -Raw tag.txt).Trim() -ne 'b12774'){throw 'Stable release mapping changed'}
+          Invoke-WebRequest "$source/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip" -OutFile upstream.zip
+          if((Get-FileHash upstream.zip).Hash -ne '44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836'){throw 'Official Windows ZIP hash mismatch'}
+          Expand-Archive upstream.zip staging
+          $app=@(Get-ChildItem staging -Recurse -File -Filter llama-server.exe)
+          if($app.Count -ne 1){throw 'Missing unique llama-server.exe'}
+          $exe=[IO.Path]::GetRelativePath((Resolve-Path staging).Path,$app[0].FullName)
+          $model='https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c'
+          Invoke-WebRequest "$model/SmolLM2-135M-Instruct-Q4_K_M.gguf" -OutFile staging/model.gguf
+          if((Get-FileHash staging/model.gguf).Hash -ne '2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d'){throw 'Pinned GGUF digest mismatch'}
+          Invoke-WebRequest 'https://raw.githubusercontent.com/ggml-org/llama.cpp/v1.1.0/LICENSE' -OutFile staging/LICENSE-llama.txt
+          Invoke-WebRequest 'https://www.apache.org/licenses/LICENSE-2.0.txt' -OutFile staging/LICENSE-model.txt
+          Invoke-WebRequest "$model/README.md" -OutFile staging/README-model.md
+          @('llama.cpp v1.1.0 Windows x64 · CPU 本地推理','解压后在该目录打开 PowerShell。',
+            ('运行：& ".\' + $exe + '" -m .\model.gguf --host 127.0.0.1 --port 8080 -ngl 0 -c 512'),
+            '访问 http://127.0.0.1:8080，输入简短英文提示。使用 Ctrl+C 关闭。',
+            '随包小模型用于英文体验和离线验收。复杂推理与中文输出质量有限。') | Set-Content staging/使用说明.txt -Encoding utf8
+          $zip='Llama-CPP-1.1.0-windows-cpu-x64.zip'
+          New-Item -ItemType Directory delivery | Out-Null
+          Compress-Archive staging/* "delivery/$zip"
+          Expand-Archive "delivery/$zip" '验收目录'
+          $folder=(Resolve-Path '验收目录').Path
+          $binary=Join-Path $folder $exe
+          $server=Start-Process $binary -WorkingDirectory $folder -ArgumentList '-m model.gguf --host 127.0.0.1 --port 48841 -ngl 0 -c 512 -t 2' -WindowStyle Hidden -RedirectStandardOutput server.out -RedirectStandardError server.err -PassThru
+          try {
+            $ok=$false
+            foreach($attempt in 1..60){
+              if($server.HasExited){Get-Content server.err -ErrorAction SilentlyContinue; throw 'llama-server exited'}
+              try{$ok=(Invoke-RestMethod 'http://127.0.0.1:48841/health' -TimeoutSec 3).status -eq 'ok'}catch{Start-Sleep -Milliseconds 400}
+              if($ok){break}
+            }
+            if(!$ok){throw 'Model never became ready'}
+            $req=@{prompt='中文路径测试。The capital of France is';n_predict=12;temperature=0;seed=42}
+            $reply=Invoke-RestMethod 'http://127.0.0.1:48841/completion' -Method Post -ContentType 'application/json; charset=utf-8' -Body ($req|ConvertTo-Json -Compress) -TimeoutSec 60
+            if(!$reply.content -or $reply.tokens_predicted -lt 1){throw 'No verified model inference output'}
+            $tokens=$reply.tokens_predicted
+          } finally { if(!$server.HasExited){Stop-Process -Id $server.Id} }
+          $hash=(Get-FileHash "delivery/$zip").Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content delivery/SHA256SUMS.txt -Encoding ascii
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$hash;startup='Pass: executable from the final ZIP started and loaded the included CPU GGUF model';core="Pass: offline inference returned $tokens generated tokens and nonempty content";chinese='Pass: extracted and ran in a Chinese working path, and inference accepted a UTF-8 Chinese prompt prefix';category='ai';upstream='ggml-org/llama.cpp';version=$version;publishedAt='2026-11-26T09:16:47Z'} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
+          $env:RESULT_LINE="Offline CPU inference returned $tokens tokens"
+          @'
+          Add-Type -AssemblyName System.Drawing
+          $image=[Drawing.Bitmap]::new(960,540)
+          $graphics=[Drawing.Graphics]::FromImage($image)
+          $title=[Drawing.Font]::new('Segoe UI',34)
+          $body=[Drawing.Font]::new('Segoe UI',19)
+          try {
+            $graphics.Clear([Drawing.Color]::MidnightBlue)
+            $graphics.DrawString('llama.cpp v1.1.0', $title, [Drawing.Brushes]::White, 62, 110)
+            $graphics.DrawString('Windows x64 | Offline model inference', $body, [Drawing.Brushes]::LightSkyBlue, 66, 205)
+            $graphics.DrawString($env:RESULT_LINE, $body, [Drawing.Brushes]::White, 66, 270)
+            $graphics.DrawString("GitHub Actions run $env:GITHUB_RUN_ID", $body, [Drawing.Brushes]::LightGray, 66, 400)
+            $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+          } finally { $graphics.Dispose(); $title.Dispose(); $body.Dispose(); $image.Dispose() }
+          '@ | Set-Content cover.ps1 -Encoding utf8
+          powershell.exe -NoProfile -File cover.ps1
+          if($LASTEXITCODE -ne 0 -or !(Test-Path delivery/cover.png)){throw 'Missing cloud evidence cover'}
+      - name: Upload tested delivery ZIP and evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
