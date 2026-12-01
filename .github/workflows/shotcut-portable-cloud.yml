@@ -46,6 +46,66 @@ jobs:
       - name: Exercise the final ZIP from a Chinese directory
         shell: pwsh
         run: |
+          function Save-PackageWindow {
+          param(
+              [Parameter(Mandatory)][Diagnostics.Process]$Process,
+              [Parameter(Mandatory)][string]$Destination
+          )
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          if (-not ('PackageCapture.Native' -as [type])) {
+              Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          namespace PackageCapture {
+              public static class Native {
+                  [StructLayout(LayoutKind.Sequential)]
+                  public struct Rect { public int Left, Top, Right, Bottom; }
+                  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+                  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+                  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+                  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+              }
+          }
+          '@
+          }
+          $deadline = [datetime]::UtcNow.AddSeconds(25)
+          do {
+              $Process.Refresh()
+              if ($Process.HasExited) { throw 'The package window closed before capture' }
+              $hwnd = $Process.MainWindowHandle
+              if ($hwnd -ne [IntPtr]::Zero -and [PackageCapture.Native]::IsWindowVisible($hwnd)) { break }
+              Start-Sleep -Milliseconds 300
+          } while ([datetime]::UtcNow -lt $deadline)
+          [uint32]$windowOwner = 0
+          $null = [PackageCapture.Native]::GetWindowThreadProcessId($hwnd, [ref]$windowOwner)
+          if ($windowOwner -ne $Process.Id) { throw 'No visible window owned by the package process' }
+          $rect = [PackageCapture.Native+Rect]::new()
+          if (-not [PackageCapture.Native]::GetWindowRect($hwnd, [ref]$rect)) { throw 'Window bounds unavailable' }
+          $width = $rect.Right - $rect.Left
+          $height = $rect.Bottom - $rect.Top
+          if ($width -lt 320 -or $height -lt 160 -or $width -gt 8192 -or $height -gt 8192) { throw 'Unusable window bounds' }
+          $image = [Drawing.Bitmap]::new($width,$height)
+          try {
+              $graphics = [Drawing.Graphics]::FromImage($image)
+              try {
+                  $dc = $graphics.GetHdc()
+                  try {
+                      if (-not [PackageCapture.Native]::PrintWindow($hwnd,$dc,2)) { throw 'Windows could not capture the package window' }
+                  } finally { $graphics.ReleaseHdc($dc) }
+              } finally { $graphics.Dispose() }
+              # Ignore borders and the title bar when checking for blank capture failures.
+              $colors = [Collections.Generic.HashSet[int]]::new()
+              for ($y=40; $y -lt $height-12; $y+=2) {
+                  for ($x=12; $x -lt $width-12; $x+=3) {
+                      [void]$colors.Add($image.GetPixel($x,$y).ToArgb())
+                  }
+              }
+              if ($colors.Count -lt 4) { throw 'The package window captured as a blank image' }
+              $image.Save($Destination,[Drawing.Imaging.ImageFormat]::Png)
+          } finally { $image.Dispose() }
+          
+          }
           $ErrorActionPreference='Stop'
           $package=$env:PACKAGE_NAME
           Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
@@ -78,6 +138,7 @@ jobs:
               if($LASTEXITCODE -ne 0){throw 'MLT timeline export failed'}
               $metadata=(& $probe[0].FullName -v error -count_frames -select_streams v:0 -show_entries stream=codec_name,width,height,nb_read_frames -of json render.mp4 | Out-String | ConvertFrom-Json).streams[0]
               if($LASTEXITCODE -ne 0 -or $metadata.codec_name -ne 'h264' -or $metadata.width -ne 1280 -or $metadata.height -ne 720 -or [int]$metadata.nb_read_frames -ne 25){throw 'Rendered timeline did not match expected frames and dimensions'}
+              Save-PackageWindow -Process $gui -Destination (Join-Path (Resolve-Path ../delivery) 'cover.png')
               $proof='Shotcut GUI opened; bundled MLT exported and decoded 25 frames of 1280x720 H.264'
           } finally {if(!$gui.HasExited){$gui.CloseMainWindow()|Out-Null;if(!$gui.WaitForExit(4000)){$gui.Kill();$gui.WaitForExit()}}}
           } finally {Pop-Location}
@@ -86,16 +147,7 @@ jobs:
           "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
           $tag=$package.Substring('shotcut-'.Length).Replace('-windows-x64.zip','')
           @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: final Windows program started';core="Pass: $proof";chinese='Pass: exercised extracted ZIP from Chinese directory';category='short-video';upstream='mltframework/shotcut';version=$tag} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
-          Add-Type -AssemblyName System.Drawing
-          $image=[Drawing.Bitmap]::new(960,540)
-          $gfx=[Drawing.Graphics]::FromImage($image)
-          $font=[Drawing.Font]::new('Segoe UI',20)
-          try{
-              $gfx.Clear([Drawing.Color]::MidnightBlue)
-              $text="shotcut $tag`n`n$proof`n`nWindows x64 | GitHub Actions $env:GITHUB_RUN_ID"
-              $gfx.DrawString($text,$font,[Drawing.Brushes]::White,[Drawing.RectangleF]::new(40,55,870,430))
-              $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
-          } finally {$font.Dispose();$gfx.Dispose();$image.Dispose()}
+          if (!(Test-Path -LiteralPath delivery/cover.png -PathType Leaf)) {throw 'Missing actual package window capture'}
       - name: Upload verified ZIP and test evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
