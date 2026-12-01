@@ -74,7 +74,8 @@ jobs:
           #include <opencv2/imgproc.hpp>
           #include <iostream>
           int main() {
-              const cv::Mat input = (cv::Mat_<unsigned char>(2, 2) << 12, 128, 129, 250);
+              unsigned char pixels[] = {12, 128, 129, 250};
+              const cv::Mat input(2, 2, CV_8UC1, pixels);
               cv::Mat output;
               cv::threshold(input, output, 128, 255, cv::THRESH_BINARY);
               if (output.rows != 2 || output.cols != 2 || output.type() != CV_8UC1) return 1;
