@@ -1,3 +1,4 @@
+# retry-failed-run: 46765412743
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -125,6 +126,39 @@ jobs:
           [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'LICENSE-upstream.txt'),$licenseBytes)
           $licenses=@(Get-ChildItem staging/runtime/libs -Recurse -Directory -Filter '*.dist-info')
           foreach($entry in $licenses){
+              if($upstream -ceq 'google/sentencepiece' -and $tag -ceq 'v0.2.3' -and $entry.Name -ceq 'sentencepiece-0.2.3.dist-info'){
+                  $wheel=@($lock|Where-Object {$_ -cmatch '^sentencepiece==0\.2\.3  sha256:972af959c63cde446210a8935524806820c253afa4b0a97d83c206b857085f44  '})
+                  $source=@($root.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.digests.sha256 -ceq '21618ad31f0453a1ebf5ec58defed99758d54af0b670546ecac639ddd8b86fbd'})
+                  if($wheel.Count -ne 1 -or $source.Count -ne 1 -or ([uri]$source[0].url).Scheme -cne 'https' -or ([uri]$source[0].url).Host -cne 'files.pythonhosted.org'){throw 'SentencePiece publisher artifacts changed'}
+                  $sourceDir=New-Item -ItemType Directory -Path staging/依赖源码 -Force
+                  $archive=Join-Path $sourceDir.FullName 'sentencepiece-0.2.3.tar.gz'
+                  Invoke-WebRequest $source[0].url -OutFile $archive
+                  if((Get-FileHash $archive).Hash -ine $source[0].digests.sha256){throw 'SentencePiece source digest mismatch'}
+                  $notices=@{
+                      'LICENSE'='CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'
+                      'third_party/darts_clone/LICENSE'='155F59997298EE336602C49F9C1110F268AC394CA2197EB02647A3555935AD52'
+                      'third_party/libsais/LICENSE'='E38F5960984C2350DBA530A89395789C0EA6039A1B551511B478B94DEC1D5DFA'
+                      'third_party/rapidhash/rapidhash.h'='6DC677A5BE97BC00212A46E58063FDAC1897C8205523D36E4B41D955E0BB8FE3'
+                  }
+                  $stream=[IO.File]::OpenRead($archive)
+                  $gzip=[IO.Compression.GZipStream]::new($stream,[IO.Compression.CompressionMode]::Decompress)
+                  $reader=[System.Formats.Tar.TarReader]::new($gzip)
+                  try{
+                      while($member=$reader.GetNextEntry()){
+                          $prefix='sentencepiece-0.2.3/sentencepiece/'
+                          if(!$member.Name.StartsWith($prefix,[StringComparison]::Ordinal)){continue}
+                          $name=$member.Name.Substring($prefix.Length)
+                          if(!$notices.ContainsKey($name)){continue}
+                          $file=Join-Path $entry.FullName ('LICENSE-'+$name.Replace('/','-'))
+                          $out=[IO.File]::Create($file)
+                          try{$member.DataStream.CopyTo($out)}finally{$out.Dispose()}
+                          if((Get-FileHash $file).Hash -cne $notices[$name]){throw 'SentencePiece notice digest mismatch'}
+                          $notices.Remove($name)
+                      }
+                  }finally{$reader.Dispose();$gzip.Dispose();$stream.Dispose()}
+                  if($notices.Count){throw 'SentencePiece vendor notices missing'}
+                  ($source[0].url+' SHA-256: '+$source[0].digests.sha256)|Add-Content (Join-Path $sourceDir.FullName '来源.txt') -Encoding utf8
+              }
               # This specific release omitted its Apache license from its Python wheel.
               if($upstream -ceq 'huggingface/tokenizers' -and $tag -ceq 'v0.23.3' -and $entry.Name -ceq 'tokenizers-0.23.3.dist-info'){
                   if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne 'C71D239DF91726FC519C6EB72D318EC65820627232B2F796219E87DCF35D0AB4'){throw 'Reviewed Tokenizers license digest mismatch'}
