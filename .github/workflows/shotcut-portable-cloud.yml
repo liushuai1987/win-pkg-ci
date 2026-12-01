@@ -1,0 +1,105 @@
+name: Portable Windows delivery for shotcut
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Official stable release
+        required: true
+        type: string
+permissions: {}
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - name: Verify official release and build delivery ZIP
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PUBLIC_API_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $tag=$env:RELEASE_TAG
+          if($tag -cnotmatch '^v?[0-9][A-Za-z0-9._-]{0,78}$'){throw 'Unsupported tag'}
+          $upstream='mltframework/shotcut'
+          $headers=@{Authorization=("Bearer "+$env:PUBLIC_API_TOKEN)}
+          $release=Invoke-RestMethod "https://api.github.com/repos/$upstream/releases/tags/$tag" -Headers $headers
+          if($release.tag_name -cne $tag -or $release.draft -or $release.prerelease){throw 'Unverified release'}
+          $assetName='shotcut-win64-{version}.zip'.Replace('{version}',$tag.TrimStart('v')).Replace('{tag}',$tag)
+          $asset=@($release.assets|Where-Object name -CEQ $assetName)
+          if($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or $asset[0].browser_download_url -cne "https://github.com/$upstream/releases/download/$tag/$assetName"){throw 'Official archive digest missing or asset ambiguous'}
+          $null=New-Item -ItemType Directory -Path staging,delivery
+          Invoke-WebRequest $asset[0].browser_download_url -OutFile official.zip
+          $sha=(Get-FileHash official.zip).Hash.ToLowerInvariant()
+          if('sha256:'+$sha -cne $asset[0].digest){throw 'Official archive digest mismatch'}
+          Expand-Archive official.zip -DestinationPath staging
+          $program=@(Get-ChildItem staging -Recurse -File -Filter 'shotcut.exe')
+          if($program.Count -ne 1){throw 'Official program missing or ambiguous'}
+          Invoke-WebRequest "https://raw.githubusercontent.com/$upstream/$tag/COPYING" -OutFile staging/LICENSE-upstream.txt
+          @("软件：Shotcut 短视频剪辑器", "上游版本：$tag", '完整解压后打开 shotcut.exe，导入素材并拖到时间线，使用导出功能生成视频。保留全部随附组件。', '验收使用 CPU 渲染，硬件加速需相应显卡驱动。',
+            "官方发行页 https://github.com/$upstream/releases/tag/$tag",
+            "与本版本对应的源码 https://github.com/$upstream/tree/$tag",
+            "原包 $assetName SHA-256 $sha")|Set-Content staging/使用说明.txt -Encoding utf8
+          $package="shotcut-$tag-windows-x64.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
+          "PACKAGE_NAME=$package" >> $env:GITHUB_ENV
+      - name: Exercise the final ZIP from a Chinese directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $package=$env:PACKAGE_NAME
+          Expand-Archive "delivery/$package" -DestinationPath '中文验收目录'
+          $exe=@(Get-ChildItem '中文验收目录' -Recurse -File -Filter 'shotcut.exe')
+          if($exe.Count -ne 1){throw 'Final ZIP missing its entry point'}
+          $exe=$exe[0]
+          function Wait-LocalHttp([string]$Url,[Diagnostics.Process]$Process){
+              for($attempt=0;$attempt -lt 60;$attempt++){
+                  if($Process.HasExited){throw 'Packaged server exited at startup'}
+                  try{$r=Invoke-WebRequest $Url -TimeoutSec 2;if($r.StatusCode -eq 200){return}}catch{}
+                  Start-Sleep -Milliseconds 500
+              }
+              throw 'Packaged localhost service failed to start'
+          }
+          Push-Location '中文验收目录'
+          try {
+          $probe=@(Get-ChildItem $exe.DirectoryName -Recurse -Filter ffprobe.exe)
+          $melt=@(Get-ChildItem $exe.DirectoryName -Recurse -Filter melt.exe)
+          if($probe.Count -ne 1 -or $melt.Count -ne 1){throw 'Bundled Shotcut MLT/FFmpeg tools missing'}
+          $gui=Start-Process $exe -WorkingDirectory $exe.DirectoryName -PassThru
+          try {
+              for($i=0;$i -lt 60;$i++){
+                  $gui.Refresh()
+                  if($gui.HasExited){throw 'Shotcut GUI exited'}
+                  if($gui.MainWindowHandle -ne 0){break}
+                  Start-Sleep -Milliseconds 500
+              }
+              if($gui.MainWindowHandle -eq 0){throw 'Shotcut did not open a window'}
+              & $melt[0].FullName -profile atsc_720p_25 'color:red' in=0 out=24 -consumer 'avformat:render.mp4' vcodec=libx264 an=1 real_time=-1
+              if($LASTEXITCODE -ne 0){throw 'MLT timeline export failed'}
+              $metadata=(& $probe[0].FullName -v error -count_frames -select_streams v:0 -show_entries stream=codec_name,width,height,nb_read_frames -of json render.mp4 | Out-String | ConvertFrom-Json).streams[0]
+              if($LASTEXITCODE -ne 0 -or $metadata.codec_name -ne 'h264' -or $metadata.width -ne 1280 -or $metadata.height -ne 720 -or [int]$metadata.nb_read_frames -ne 25){throw 'Rendered timeline did not match expected frames and dimensions'}
+              $proof='Shotcut GUI opened; bundled MLT exported and decoded 25 frames of 1280x720 H.264'
+          } finally {if(!$gui.HasExited){$gui.CloseMainWindow()|Out-Null;if(!$gui.WaitForExit(4000)){$gui.Kill();$gui.WaitForExit()}}}
+          } finally {Pop-Location}
+          if(!$proof){throw 'Missing functional result'}
+          $sha=(Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
+          "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
+          $tag=$package.Substring('shotcut-'.Length).Replace('-windows-x64.zip','')
+          @{runId=$env:GITHUB_RUN_ID;packageSha256=$sha;startup='Pass: final Windows program started';core="Pass: $proof";chinese='Pass: exercised extracted ZIP from Chinese directory';category='short-video';upstream='mltframework/shotcut';version=$tag} | ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
+          Add-Type -AssemblyName System.Drawing
+          $image=[Drawing.Bitmap]::new(960,540)
+          $gfx=[Drawing.Graphics]::FromImage($image)
+          $font=[Drawing.Font]::new('Segoe UI',20)
+          try{
+              $gfx.Clear([Drawing.Color]::MidnightBlue)
+              $text="shotcut $tag`n`n$proof`n`nWindows x64 | GitHub Actions $env:GITHUB_RUN_ID"
+              $gfx.DrawString($text,$font,[Drawing.Brushes]::White,[Drawing.RectangleF]::new(40,55,870,430))
+              $image.Save((Join-Path (Get-Location) 'delivery/cover.png'),[Drawing.Imaging.ImageFormat]::Png)
+          } finally {$font.Dispose();$gfx.Dispose();$image.Dispose()}
+      - name: Upload verified ZIP and test evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-delivery
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 7
