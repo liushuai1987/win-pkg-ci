@@ -65,30 +65,28 @@ jobs:
           cmake_minimum_required(VERSION 3.22)
           project(warehouse_sample LANGUAGES CXX)
           set(CMAKE_CXX_STANDARD 17)
-          find_package(OpenCV REQUIRED COMPONENTS core ml)
+          find_package(OpenCV REQUIRED COMPONENTS core imgproc)
           add_executable(warehouse-sample sample.cpp)
           target_link_libraries(warehouse-sample PRIVATE ${OpenCV_LIBS})
           '@ | Set-Content staging/CMakeLists.txt -Encoding utf8
           @'
           #include <opencv2/core.hpp>
-          #include <opencv2/ml.hpp>
+          #include <opencv2/imgproc.hpp>
           #include <iostream>
           int main() {
-              cv::Mat points = (cv::Mat_<float>(4,2) << 0,0, 1,1, 10,10, 11,11);
-              cv::Mat classes = (cv::Mat_<float>(4,1) << 0,0,1,1);
-              auto model = cv::ml::KNearest::create();
-              if (!model->train(points, cv::ml::ROW_SAMPLE, classes)) return 1;
+              const cv::Mat input = (cv::Mat_<unsigned char>(2, 2) << 12, 128, 129, 250);
               cv::Mat output;
-              const cv::Mat labels = (cv::Mat_<float>(2,2) << 0.2f,0.1f, 10.3f,10.2f);
-              model->findNearest(labels, 1, output);
-              if (output.at<float>(0,0) != 0 || output.at<float>(1,0) != 1) return 2;
-              std::cout << "KNN expected labels: 0 and 1\n";
+              cv::threshold(input, output, 128, 255, cv::THRESH_BINARY);
+              if (output.rows != 2 || output.cols != 2 || output.type() != CV_8UC1) return 1;
+              if (output.at<unsigned char>(0, 0) != 0 || output.at<unsigned char>(0, 1) != 0 ||
+                  output.at<unsigned char>(1, 0) != 255 || output.at<unsigned char>(1, 1) != 255) return 2;
+              std::cout << "Threshold expected pixels: 0 0 255 255\n";
           }
           '@ | Set-Content staging/sample.cpp -Encoding utf8
           cmake -S staging -B build -G 'Visual Studio 17 2022' -A x64 "-DOpenCV_DIR=$env:WAREHOUSE_SDK"
-          if ($LASTEXITCODE -ne 0) { throw 'Could not configure the OpenCV ML sample' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not configure the OpenCV image threshold sample' }
           cmake --build build --config Release
-          if ($LASTEXITCODE -ne 0) { throw 'Could not build the OpenCV ML sample' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the OpenCV image threshold sample' }
           Copy-Item build/Release/warehouse-sample.exe staging/运行示例.exe
           $dll = @(Get-ChildItem vendor -Recurse -File -Filter 'opencv_world*.dll' |
             Where-Object { $_.BaseName -match '\d$' -and $_.FullName -notmatch 'arm64' })
@@ -102,7 +100,7 @@ jobs:
           }
           Get-ChildItem vendor -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|NOTICE|COPYING)' } |
             ForEach-Object -Begin { $i=0 } -Process { Copy-Item $_.FullName "staging/upstream-notice-$i-$($_.Name)"; $i++ }
-          @('OpenCV CPU KNN 示例', '完整解压 ZIP，在目录中运行 运行示例.exe。', '控制台验机时请保持窗口打开，预期标签为 0 和 1。',
+          @('OpenCV CPU 图像二值化示例', '完整解压 ZIP，在目录中运行 运行示例.exe。', '控制台验机时请保持窗口打开，预期像素值为 0 0 255 255。',
             '随包包含应用本地的 VC++ 运行 DLL，请保持文件完整。sample.cpp 是可复查示例，修改重编需要自行安装开发工具和同版本 SDK。') |
             Set-Content staging/使用说明.txt -Encoding utf8
           $crt = Join-Path $env:WAREHOUSE_CRT_ROOT 'x64/Microsoft.VC143.CRT'
@@ -128,16 +126,16 @@ jobs:
           $env:PATH = (Resolve-Path .).Path + ";" + (Join-Path $env:windir "System32")
           try {
             $result = & .\运行示例.exe
-            if ($LASTEXITCODE -ne 0 -or $result -notcontains 'KNN expected labels: 0 and 1') { throw 'Final ZIP failed the expected numeric output' }
+            if ($LASTEXITCODE -ne 0 -or $result -notcontains 'Threshold expected pixels: 0 0 255 255') { throw 'Final ZIP failed the expected numeric output' }
           } finally { $env:PATH = $oldPath; Pop-Location }
           $digest = (Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
           "$digest  $package" | Set-Content delivery/SHA256SUMS.txt -Encoding ascii
           @{runId=$env:GITHUB_RUN_ID;packageSha256=$digest;startup='Pass: final ZIP sample executable started';
-            core='Pass: KNN expected labels: 0 and 1';chinese='Pass: ran final ZIP from a Chinese working directory';
+            core='Pass: Threshold expected pixels: 0 0 255 255';chinese='Pass: ran final ZIP from a Chinese working directory';
             environment=$env:WAREHOUSE_TOOLSET;category='ai';upstream=$upstream;version=$tag;publishedAt=$release.published_at} |
             ConvertTo-Json | Set-Content delivery/cloud-tests.json -Encoding utf8
           $env:WAREHOUSE_TITLE = "OpenCV $tag"
-          $env:WAREHOUSE_RESULT = 'KNN expected labels: 0 and 1'
+          $env:WAREHOUSE_RESULT = 'Threshold expected pixels: 0 0 255 255'
           @'
           Add-Type -AssemblyName System.Drawing
           $img = [Drawing.Bitmap]::new(960,540)
