@@ -1,6 +1,6 @@
-# retry-failed-run: 46774258608
-# retry-failed-run: 46768115026
-# retry-failed-run: 46773093618
+# retry-failed-run: 46799016623
+# retry-failed-run: 46799009407
+# retry-failed-run: 46800516039
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -84,7 +84,8 @@ jobs:
           DOMAIN = {
               "ai": (r"tokeniz|token_id|predict|classif|inference|embed|forecast|segment|stemming|lemmati|quantiz|softmax|attention"
                      r"|confusion_matrix|f1_score|precision_score|recall_score|bleu_score|word_error_rate|box_iou|non_max_suppression"
-                     r"|(?:^|_)(?:dtw|soft_dtw|lcss|barycenter)(?:$|_)|mean_absolute_scaled_error|pinball_loss"),
+                     r"|(?:^|_)(?:dtw|soft_dtw|lcss|barycenter)(?:$|_)|mean_absolute_scaled_error|pinball_loss"
+                     r"|spectral_centroid|spectral_entropy|mel_spectrogram|cosine_similarity|cross_entropy|ctc_loss"),
               "ecommerce": (r"payment|checkout|order_item|sku|inventory|currency|cart_item|line_item|sale_price"
                             r"|discount_amount|tax_amount|order_total|unit_price|shipping_rate"),
               "short-video": (r"subtitle|timecode|frame_rate|framerate|video_frame|video_clip|video_codec"
@@ -152,12 +153,29 @@ jobs:
                       try:
                           with archive.extractfile(member) as infile:
                               tree = ast.parse(infile.read(), filename=member.name)
-                          yield from test_assertions(tree, f"sdist/{path}", category)
+                              prefix = "git" if Path(archive_path).name == "tagged-tests.tar.gz" else "sdist"
+                              yield from test_assertions(tree, f"{prefix}/{path}", category)
                       except (SyntaxError, ValueError, RecursionError):
                           continue
           
           
           def extract_cases(distribution, category, wheel=None, sdist=None):
+              if (distribution.lower() == "youtube-transcript-api" and category == "short-video" and wheel
+                      and Path(wheel).name == "youtube_transcript_api-1.2.5-py3-none-any.whl"):
+                  source = ("https://github.com/jdepoix/youtube-transcript-api/blob/v1.2.5/"
+                            "youtube_transcript_api/test/test_formatters.py")
+                  snippets = [["Test line 1", 0.0, 1.50], ["line between", 1.5, 2.0],
+                              ["testing the end line", 2.5, 3.25]]
+                  srt = "1\n00:00:00,000 --> 00:00:01,500\nTest line 1\n\n2\n00:00:01,500 --> 00:00:02,500\nline between\n\n3\n00:00:02,500 --> 00:00:05,750\ntesting the end line\n"
+                  vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nTest line 1\n\n00:00:01.500 --> 00:00:02.500\nline between\n\n00:00:02.500 --> 00:00:05.750\ntesting the end line\n"
+                  return [dict(operation="format-captions", format=kind, snippets=snippets, expected=output, source=source)
+                          for kind, output in (("srt", srt), ("vtt", vtt))]
+              if (distribution.lower() == "netron" and category == "ai" and wheel
+                      and Path(wheel).name == "netron-9.3.8-py3-none-any.whl"):
+                  base = ("https://github.com/onnx/onnx/tree/e1ac8e74b620bbdc7ba07f0440806bd93f651a28/"
+                          "onnx/backend/test/data/pytorch-converted/")
+                  return [dict(operation="view-onnx", file=folder + ".onnx", expected=label, source=base + folder)
+                          for folder, label in (("test_ReLU", "Relu"), ("test_Sigmoid", "Sigmoid"))]
               if distribution.lower() == "nltk" and category == "ai":
                   return [dict(operation="porter-stems", words=words, expected=stems,
                                source="https://www.nltk.org/howto/stem.html")
@@ -320,7 +338,7 @@ jobs:
                       continue
                   parameters = published_parameters(fn)
                   constants = {}
-                  for stmt in fn.body:
+                  for pos, stmt in enumerate(fn.body):
                       if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
                           local = stmt.targets[0].id
                           constants.pop(local, None)
@@ -352,6 +370,14 @@ jobs:
                           call, target = stmt.value.args
                       else:
                           continue
+                      # Only use an assignment immediately preceding the assertion.
+                      # Never follow an output through mutation, reassignment or a branch.
+                      if isinstance(call, ast.Name) and pos:
+                          previous = fn.body[pos - 1]
+                          if (isinstance(previous, ast.Assign) and len(previous.targets) == 1
+                                  and isinstance(previous.targets[0], ast.Name) and previous.targets[0].id == call.id
+                                  and isinstance(previous.value, ast.Call)):
+                              call = previous.value
                       if not isinstance(call, ast.Call) or not (call.args or call.keywords):
                           continue
                       if isinstance(call.func, ast.Name):
@@ -410,6 +436,23 @@ jobs:
               else:
                   cases = json.loads(CASES.read_text(encoding="utf-8"))
                   for case in cases:
+                      if case.get("operation") == "format-captions":
+                          from youtube_transcript_api.formatters import (
+                              FetchedTranscript, FetchedTranscriptSnippet, SRTFormatter, WebVTTFormatter)
+                          clip = FetchedTranscript(snippets=[FetchedTranscriptSnippet(*row) for row in case["snippets"]],
+                                                   video_id="12345", language="English", language_code="en", is_generated=True)
+                          formatter = {"srt": SRTFormatter, "vtt": WebVTTFormatter}[case["format"]]()
+                          actual = formatter.format_transcript(clip)
+                          if actual != case["expected"]:
+                              raise ValueError(f"Caption text, cue order or timestamps differ: {actual!r}")
+                          print(f"{case['format'].upper()} verified {len(clip.snippets)} caption cues: {actual!r}")
+                          continue
+                      if case.get("operation") == "view-onnx":
+                          import runpy
+                          verify = runpy.run_path(str(ROOT / "model-viewer.py"))["verify"]
+                          verify(ROOT / "models" / case["file"], case["expected"])
+                          print(f"{case['file']}: rendered ONNX graph operator {case['expected']}")
+                          continue
                       if case.get("operation") == "porter-stems":
                           from nltk.stem import PorterStemmer
                           stemmer = PorterStemmer()
@@ -497,12 +540,27 @@ jobs:
           & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName
           if($LASTEXITCODE -eq 3){
               $sourceArchive=@($root.urls|Where-Object {$_.packagetype -ceq 'sdist' -and !$_.yanked -and $_.filename.EndsWith('.tar.gz') -and $_.size -gt 0 -and $_.size -le 25165824 -and ([uri]$_.url).Scheme -ceq 'https' -and ([uri]$_.url).Host -ceq 'files.pythonhosted.org' -and $_.digests.sha256 -cmatch '^[a-f0-9]{64}$'})
-              if($sourceArchive.Count -ne 1){throw 'No qualifying examples in wheel or inspectable publisher source archive'}
-              Invoke-WebRequest $sourceArchive[0].url -OutFile examples-source.tar.gz -MaximumRedirection 0 -TimeoutSec 30
-              if((Get-Item examples-source.tar.gz).Length -ne $sourceArchive[0].size -or (Get-FileHash examples-source.tar.gz).Hash -ine $sourceArchive[0].digests.sha256){throw 'Published example source digest mismatch'}
-              & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName examples-source.tar.gz
-              if($LASTEXITCODE -ne 0){throw 'No qualifying offline cases in root wheel and tagged-version publisher tests'}
-              ($sourceArchive[0].url+' SHA-256: '+$sourceArchive[0].digests.sha256)|Set-Content staging/功能样例来源.txt -Encoding utf8
+              $sampleStatus=3
+              if($sourceArchive.Count -eq 1){
+                  Invoke-WebRequest $sourceArchive[0].url -OutFile examples-source.tar.gz -MaximumRedirection 0 -TimeoutSec 30
+                  if((Get-Item examples-source.tar.gz).Length -ne $sourceArchive[0].size -or (Get-FileHash examples-source.tar.gz).Hash -ine $sourceArchive[0].digests.sha256){throw 'Published example source digest mismatch'}
+                  & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName examples-source.tar.gz
+                  $sampleStatus=$LASTEXITCODE
+                  if($sampleStatus -eq 0){($sourceArchive[0].url+' SHA-256: '+$sourceArchive[0].digests.sha256)|Set-Content staging/功能样例来源.txt -Encoding utf8}
+              }
+              if($sampleStatus -eq 3){
+                  $commit=Invoke-RestMethod "https://api.github.com/repos/$upstream/commits/$tag" -Headers $headers
+                  $tree=$commit.commit.tree.sha
+                  if($commit.sha -cnotmatch '^[a-f0-9]{40}$' -or $tree -cnotmatch '^[a-f0-9]{40}$'){throw 'Incomplete tagged commit'}
+                  Invoke-WebRequest "https://api.github.com/repos/$upstream/git/trees/${tree}?recursive=1" -Headers $headers -OutFile tagged-tree.json -TimeoutSec 25
+                  [IO.File]::WriteAllBytes((Join-Path $PWD 'tagged-examples.py'),[Convert]::FromBase64String('IiIiRmV0Y2ggYm91bmRlZCwgaW1tdXRhYmxlIHVwc3RyZWFtIHRlc3Qgc291cmNlcyBmb3Igc3RhdGljIGV4YW1wbGUgZXh0cmFjdGlvbi4iIiIKaW1wb3J0IGNvbmN1cnJlbnQuZnV0dXJlcwppbXBvcnQgaGFzaGxpYgppbXBvcnQgaW8KaW1wb3J0IGpzb24KaW1wb3J0IHJlCmltcG9ydCBzeXMKaW1wb3J0IHRhcmZpbGUKaW1wb3J0IHVybGxpYi5wYXJzZQppbXBvcnQgdXJsbGliLnJlcXVlc3QKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoLCBQdXJlUG9zaXhQYXRoCgoKZGVmIHNlbGVjdF90ZXN0cyhlbnRyaWVzLCBkb21haW4pOgogICAgZWxpZ2libGUgPSBbXQogICAgZm9yIGVudHJ5IGluIGVudHJpZXM6CiAgICAgICAgcGF0aCA9IFB1cmVQb3NpeFBhdGgoZW50cnlbInBhdGgiXSkKICAgICAgICBpZiAoZW50cnlbInR5cGUiXSAhPSAiYmxvYiIgb3Igbm90IDAgPCBlbnRyeS5nZXQoInNpemUiLCAwKSA8PSAyNTAwMDAKICAgICAgICAgICAgICAgIG9yIG5vdCByZS5mdWxsbWF0Y2gociJbYS1mMC05XXs0MH0iLCBlbnRyeVsic2hhIl0pIG9yIHBhdGguaXNfYWJzb2x1dGUoKQogICAgICAgICAgICAgICAgb3IgYW55KHBhcnQgaW4geyIuIiwgIi4uIiwgInZlbmRvciIsICJ0aGlyZF9wYXJ0eSIsICJub2RlX21vZHVsZXMifSBmb3IgcGFydCBpbiBwYXRoLnBhcnRzKQogICAgICAgICAgICAgICAgb3Igbm90IHJlLmZ1bGxtYXRjaChyIig/OnRlc3RfLit8LitfdGVzdClcLnB5IiwgcGF0aC5uYW1lKSk6CiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgc2NvcmUgPSAoYm9vbChyZS5zZWFyY2goZG9tYWluLCBwYXRoLnN0ZW0sIHJlLkkpKSwgYm9vbChyZS5zZWFyY2goZG9tYWluLCBzdHIocGF0aCksIHJlLkkpKSkKICAgICAgICBlbGlnaWJsZS5hcHBlbmQoKHNjb3JlLCBlbnRyeSkpCiAgICBlbGlnaWJsZS5zb3J0KGtleT1sYW1iZGEgcGFpcjogKG5vdCBwYWlyWzBdWzBdLCBub3QgcGFpclswXVsxXSwgbGVuKHBhaXJbMV1bInBhdGgiXSksIHBhaXJbMV1bInBhdGgiXSkpCiAgICByZXR1cm4gW2VudHJ5IGZvciBfLCBlbnRyeSBpbiBlbGlnaWJsZVs6MTJdXQoKCmRlZiBmZXRjaChyZXBvLCBjb21taXQsIGVudHJ5KToKICAgIHVybCA9IGYiaHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL3tyZXBvfS97Y29tbWl0fS8iICsgdXJsbGliLnBhcnNlLnF1b3RlKGVudHJ5WyJwYXRoIl0pCiAgICB3aXRoIHVybGxpYi5yZXF1ZXN0LnVybG9wZW4odXJsLCB0aW1lb3V0PTE1KSBhcyByZXNwb25zZToKICAgICAgICBkYXRhID0gcmVzcG9uc2UucmVhZChlbnRyeVsic2l6ZSJdICsgMSkKICAgIGhlYWRlciA9IGYiYmxvYiB7bGVuKGRhdGEpfVwwIi5lbmNvZGUoImFzY2lpIikKICAgIGlmIGxlbihkYXRhKSAhPSBlbnRyeVsic2l6ZSJdIG9yIGhhc2hsaWIuc2hhMShoZWFkZXIgKyBkYXRhKS5oZXhkaWdlc3QoKSAhPSBlbnRyeVsic2hhIl06CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigiVXBzdHJlYW0gdGVzdCBjb250ZW50IGRpZmZlcnMgZnJvbSB0aGUgb2ZmaWNpYWwgR2l0IHRyZWUiKQogICAgcmV0dXJuIGRhdGEKCgppZiBfX25hbWVfXyA9PSAiX19tYWluX18iOgogICAgaW1wb3J0IHJ1bnB5CiAgICByZXBvLCBjb21taXQsIGNhdGVnb3J5ID0gc3lzLmFyZ3ZbMTpdCiAgICBpZiBub3QgcmUuZnVsbG1hdGNoKHIiW1x3Li1dKy9bXHcuLV0rIiwgcmVwbykgb3Igbm90IHJlLmZ1bGxtYXRjaChyIlthLWYwLTldezQwfSIsIGNvbW1pdCk6CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigiSW52YWxpZCB1cHN0cmVhbSBzb3VyY2UiKQogICAgZG9tYWluID0gcnVucHkucnVuX3BhdGgoInN0YWdpbmcvc2FtcGxlLnB5IilbIkRPTUFJTiJdW2NhdGVnb3J5XQogICAgdHJlZSA9IGpzb24ubG9hZHMoUGF0aCgidGFnZ2VkLXRyZWUuanNvbiIpLnJlYWRfdGV4dChlbmNvZGluZz0idXRmLTgtc2lnIikpCiAgICBlbnRyaWVzID0gc2VsZWN0X3Rlc3RzKHRyZWVbInRyZWUiXSwgZG9tYWluKQogICAgd2l0aCB0YXJmaWxlLm9wZW4oInRhZ2dlZC10ZXN0cy50YXIuZ3oiLCAidzpneiIpIGFzIGFyY2hpdmUsIGNvbmN1cnJlbnQuZnV0dXJlcy5UaHJlYWRQb29sRXhlY3V0b3IobWF4X3dvcmtlcnM9MykgYXMgcG9vbDoKICAgICAgICBmb3IgZW50cnksIGRhdGEgaW4gemlwKGVudHJpZXMsIHBvb2wubWFwKGxhbWJkYSBlOiBmZXRjaChyZXBvLCBjb21taXQsIGUpLCBlbnRyaWVzKSwgc3RyaWN0PVRydWUpOgogICAgICAgICAgICBpbmZvID0gdGFyZmlsZS5UYXJJbmZvKGNvbW1pdCArICIvIiArIGVudHJ5WyJwYXRoIl0pCiAgICAgICAgICAgIGluZm8uc2l6ZSA9IGxlbihkYXRhKQogICAgICAgICAgICBhcmNoaXZlLmFkZGZpbGUoaW5mbywgaW8uQnl0ZXNJTyhkYXRhKSkKICAgIHByaW50KGYiSW5zcGVjdGVkIHtsZW4oZW50cmllcyl9IHVwc3RyZWFtIHRlc3QgZmlsZXMgYXQge2NvbW1pdH07IHRyZWUgdHJ1bmNhdGVkOiB7dHJlZS5nZXQoJ3RydW5jYXRlZCcsIEZhbHNlKX0iKQo='))
+                  & python -I -S tagged-examples.py $upstream $commit.sha $category
+                  if($LASTEXITCODE -ne 0){throw 'Publisher tests could not be verified against the tagged Git tree'}
+                  & python -I -S staging/sample.py --prepare $dist $category $wheel[0].FullName tagged-tests.tar.gz
+                  $sampleStatus=$LASTEXITCODE
+                  if($sampleStatus -eq 0){("https://github.com/$upstream/tree/"+$commit.sha)|Set-Content staging/功能样例来源.txt -Encoding utf8}
+              }
+              if($sampleStatus -ne 0){throw 'No qualifying offline cases in the root wheel, published source and inspected tagged tests'}
           } elseif($LASTEXITCODE -ne 0){throw 'Official wheel example inspection failed'}
           $embed='https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
           Invoke-WebRequest $embed -OutFile runtime.zip
@@ -586,6 +644,28 @@ jobs:
           if($license.encoding -ne 'base64' -or !$license.content){throw 'Tagged source license not found'}
           $licenseBytes=[Convert]::FromBase64String($license.content)
           [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'LICENSE-upstream.txt'),$licenseBytes)
+          if($upstream -ceq 'lutzroeder/netron' -and $dist -ceq 'netron' -and $tag -ceq 'v9.3.8'){
+              if($rootDigest -cne 'e180b89ea3d43d0df7410a0530a1222e578dbf21389e75f92b4b47f822f7985e' -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($licenseBytes)) -cne '535CB2C7C8990F967C106E3035E4DF8D3E070144AF1163B86C8BB58B65FE5E88'){throw 'Unexpected Netron release or license'}
+              $noticeDir='staging/runtime/libs/netron-9.3.8.dist-info'
+              [IO.File]::WriteAllBytes((Join-Path $noticeDir 'LICENSE-upstream.txt'),$licenseBytes)
+              [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'model-viewer.py'),[Convert]::FromBase64String('IiIiT3BlbiBhIGxvY2FsIG1vZGVsLCBvciBjaGVjayB0aGUgYWN0dWFsIFNWRyBpbiBhIHNlcGFyYXRlIG9mZmxpbmUgRWRnZSBzZXNzaW9uLiIiIgppbXBvcnQganNvbgppbXBvcnQgb3MKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmltcG9ydCBzdWJwcm9jZXNzCmltcG9ydCBzeXMKaW1wb3J0IHRlbXBmaWxlCmltcG9ydCB0aW1lCmZyb20gdXJsbGliLnJlcXVlc3QgaW1wb3J0IHVybG9wZW4KCgpkZWYgZGVidWdnZXJfcG9ydChwcm9maWxlLCB1cmwsIHByb2Nlc3MpOgogICAgbWFya2VyID0gUGF0aChwcm9maWxlKSAvICJEZXZUb29sc0FjdGl2ZVBvcnQiCiAgICBkZWFkbGluZSA9IHRpbWUubW9ub3RvbmljKCkgKyAxNQogICAgd2hpbGUgdGltZS5tb25vdG9uaWMoKSA8IGRlYWRsaW5lIGFuZCBwcm9jZXNzLnBvbGwoKSBpcyBOb25lOgogICAgICAgIHRyeToKICAgICAgICAgICAgcG9ydCA9IGludChtYXJrZXIucmVhZF90ZXh0KCkuc3BsaXRsaW5lcygpWzBdKQogICAgICAgICAgICBpZiBub3QgMCA8IHBvcnQgPCA2NTUzNjoKICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoIkludmFsaWQgbG9vcGJhY2sgZGVidWcgcG9ydCIpCiAgICAgICAgICAgIHdpdGggdXJsb3BlbihmImh0dHA6Ly8xMjcuMC4wLjE6e3BvcnR9L2pzb24vbGlzdCIsIHRpbWVvdXQ9MikgYXMgcmVzcG9uc2U6CiAgICAgICAgICAgICAgICB0YWJzID0ganNvbi5sb2FkKHJlc3BvbnNlKQogICAgICAgICAgICBpZiBhbnkodC5nZXQoInR5cGUiKSA9PSAicGFnZSIgYW5kIHQuZ2V0KCJ1cmwiKSA9PSB1cmwgZm9yIHQgaW4gdGFicyk6CiAgICAgICAgICAgICAgICByZXR1cm4gcG9ydAogICAgICAgIGV4Y2VwdCAoT1NFcnJvciwgVmFsdWVFcnJvciwgSW5kZXhFcnJvcik6CiAgICAgICAgICAgIHBhc3MKICAgICAgICB0aW1lLnNsZWVwKDAuMikKICAgIHJhaXNlIFJ1bnRpbWVFcnJvcigiRWRnZSBkaWQgbm90IGV4cG9zZSB0aGUgaXNvbGF0ZWQgbW9kZWwgdmlld2VyIHRhYiIpCgoKZGVmIHZlcmlmeShtb2RlbCwgZXhwZWN0ZWQpOgogICAgaW1wb3J0IG5ldHJvbgoKICAgIGVkZ2UgPSBuZXh0KChwIGZvciBrZXkgaW4gKCJQcm9ncmFtRmlsZXMoeDg2KSIsICJQcm9ncmFtRmlsZXMiKQogICAgICAgICAgICAgICAgIGlmIGtleSBpbiBvcy5lbnZpcm9uIGFuZAogICAgICAgICAgICAgICAgIChwIDo9IFBhdGgob3MuZW52aXJvbltrZXldKSAvICJNaWNyb3NvZnQvRWRnZS9BcHBsaWNhdGlvbi9tc2VkZ2UuZXhlIikuaXNfZmlsZSgpKSwgTm9uZSkKICAgIGlmIGVkZ2UgaXMgTm9uZToKICAgICAgICByYWlzZSBSdW50aW1lRXJyb3IoIldpbmRvd3MgRWRnZSBpcyByZXF1aXJlZCBmb3IgdGhlIHZpc3VhbCBzYW1wbGUuIikKICAgIGhvc3QsIHBvcnQgPSBuZXRyb24uc3RhcnQoc3RyKG1vZGVsKSwgYWRkcmVzcz0oIjEyNy4wLjAuMSIsIDApLCBicm93c2U9RmFsc2UpCiAgICB0cnk6CiAgICAgICAgd2l0aCB0ZW1wZmlsZS5UZW1wb3JhcnlEaXJlY3RvcnkocHJlZml4PSJuZXRyb24tdmlldy0iLCBpZ25vcmVfY2xlYW51cF9lcnJvcnM9VHJ1ZSkgYXMgcHJvZmlsZToKICAgICAgICAgICAgdXJsID0gZiJodHRwOi8ve2hvc3R9Ontwb3J0fS8iCiAgICAgICAgICAgIGZsYWdzID0gW3N0cihlZGdlKSwgIi0taGVhZGxlc3MiLCAiLS1kaXNhYmxlLWdwdSIsICItLW5vLWZpcnN0LXJ1biIsCiAgICAgICAgICAgICAgICAgICAgICItLWRpc2FibGUtYmFja2dyb3VuZC1uZXR3b3JraW5nIiwgIi0tcHJveHktc2VydmVyPWh0dHA6Ly8xMjcuMC4wLjE6OSIsCiAgICAgICAgICAgICAgICAgICAgICItLXByb3h5LWJ5cGFzcy1saXN0PTEyNy4wLjAuMSIsICItLXdpbmRvdy1zaXplPTEyMDAsODQwIiwKICAgICAgICAgICAgICAgICAgICAgIi0tcmVtb3RlLWRlYnVnZ2luZy1hZGRyZXNzPTEyNy4wLjAuMSIsICItLXJlbW90ZS1kZWJ1Z2dpbmctcG9ydD0wIiwKICAgICAgICAgICAgICAgICAgICAgZiItLXVzZXItZGF0YS1kaXI9e3Byb2ZpbGV9IiwgdXJsXQogICAgICAgICAgICBwcm9jZXNzID0gc3VicHJvY2Vzcy5Qb3BlbihmbGFncywgc3Rkb3V0PXN1YnByb2Nlc3MuREVWTlVMTCwgc3RkZXJyPXN1YnByb2Nlc3MuREVWTlVMTCkKICAgICAgICAgICAgdHJ5OgogICAgICAgICAgICAgICAgZGVidWcgPSBkZWJ1Z2dlcl9wb3J0KHByb2ZpbGUsIHVybCwgcHJvY2VzcykKICAgICAgICAgICAgICAgIHBvd2Vyc2hlbGwgPSBQYXRoKG9zLmVudmlyb25bIlN5c3RlbVJvb3QiXSkgLyAiU3lzdGVtMzIvV2luZG93c1Bvd2VyU2hlbGwvdjEuMC9wb3dlcnNoZWxsLmV4ZSIKICAgICAgICAgICAgICAgIHN1YnByb2Nlc3MucnVuKFtzdHIocG93ZXJzaGVsbCksICItTm9Qcm9maWxlIiwgIi1Ob25JbnRlcmFjdGl2ZSIsICItRmlsZSIsCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgc3RyKFBhdGgoX19maWxlX18pLndpdGhfbmFtZSgibmV0cm9uLWdyYXBoLnBzMSIpKSwgc3RyKGRlYnVnKSwgdXJsLCBleHBlY3RlZF0sCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICB0aW1lb3V0PTU1LCBjaGVjaz1UcnVlKQogICAgICAgICAgICBmaW5hbGx5OgogICAgICAgICAgICAgICAgaWYgcHJvY2Vzcy5wb2xsKCkgaXMgTm9uZToKICAgICAgICAgICAgICAgICAgICBwcm9jZXNzLnRlcm1pbmF0ZSgpCiAgICAgICAgICAgICAgICBwcm9jZXNzLndhaXQodGltZW91dD0xMCkKICAgIGZpbmFsbHk6CiAgICAgICAgbmV0cm9uLnN0b3AoKGhvc3QsIHBvcnQpKQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBpbXBvcnQgbmV0cm9uCgogICAgbW9kZWwgPSBzeXMuYXJndlsxXSBpZiBsZW4oc3lzLmFyZ3YpID09IDIgZWxzZSBOb25lCiAgICBuZXRyb24uc3RhcnQobW9kZWwsIGFkZHJlc3M9KCIxMjcuMC4wLjEiLCAwKSwgYnJvd3NlPVRydWUpCiAgICBuZXRyb24ud2FpdCgpCg=='))
+              [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'netron-graph.ps1'),[Convert]::FromBase64String('cGFyYW0oW1BhcmFtZXRlcihNYW5kYXRvcnkpXVtpbnRdJERlYnVnUG9ydCxbUGFyYW1ldGVyKE1hbmRhdG9yeSldW3N0cmluZ10kTW9kZWxVcmwsCiAgICAgIFtQYXJhbWV0ZXIoTWFuZGF0b3J5KV1bVmFsaWRhdGVTZXQoJ1JlbHUnLCdTaWdtb2lkJyldW3N0cmluZ10kRXhwZWN0ZWQpCiRFcnJvckFjdGlvblByZWZlcmVuY2UgPSAnU3RvcCcKJHVyaSA9IFt1cmldJE1vZGVsVXJsCmlmICgkdXJpLlNjaGVtZSAtbmUgJ2h0dHAnIC1vciAkdXJpLkhvc3QgLWNuZSAnMTI3LjAuMC4xJykgeyB0aHJvdyAnRXhwZWN0ZWQgYSBsb2NhbCBtb2RlbCBzZXJ2ZXInIH0KJHRhcmdldHMgPSBJbnZva2UtUmVzdE1ldGhvZCAtVXNlQmFzaWNQYXJzaW5nICJodHRwOi8vMTI3LjAuMC4xOiREZWJ1Z1BvcnQvanNvbi9saXN0IiAtVGltZW91dFNlYyA1CiR0YXJnZXQgPSBAKCR0YXJnZXRzIHwgV2hlcmUtT2JqZWN0IHsgJF8udHlwZSAtY2VxICdwYWdlJyAtYW5kICRfLnVybCAtY2VxICRNb2RlbFVybCB9KQppZiAoJHRhcmdldC5Db3VudCAtbmUgMSkgeyB0aHJvdyAnRXhwZWN0ZWQgZXhhY3RseSBvbmUgaXNvbGF0ZWQgbW9kZWwgdmlld2VyIHRhYicgfQokZW5kcG9pbnQgPSBbdXJpXSR0YXJnZXRbMF0ud2ViU29ja2V0RGVidWdnZXJVcmwKaWYgKCRlbmRwb2ludC5TY2hlbWUgLWNuZSAnd3MnIC1vciAkZW5kcG9pbnQuSG9zdCAtY25lICcxMjcuMC4wLjEnIC1vciAkZW5kcG9pbnQuUG9ydCAtbmUgJERlYnVnUG9ydCkgeyB0aHJvdyAnVW5leHBlY3RlZCByZW5kZXJlciBlbmRwb2ludCcgfQokc29ja2V0ID0gW05ldC5XZWJTb2NrZXRzLkNsaWVudFdlYlNvY2tldF06Om5ldygpCiR0aW1lciA9IFtUaHJlYWRpbmcuQ2FuY2VsbGF0aW9uVG9rZW5Tb3VyY2VdOjpuZXcoNDUwMDApCiRzY3JpcHQ6c2VxdWVuY2UgPSAwCmZ1bmN0aW9uIEludm9rZS1SZW5kZXJlcihbc3RyaW5nXSRtZXRob2QsIFtoYXNodGFibGVdJGFyZ3VtZW50cykgewogICAgJHNjcmlwdDpzZXF1ZW5jZSsrCiAgICAkcmVxdWVzdCA9IEB7aWQ9JHNjcmlwdDpzZXF1ZW5jZTsgbWV0aG9kPSRtZXRob2Q7IHBhcmFtcz0kYXJndW1lbnRzfSB8IENvbnZlcnRUby1Kc29uIC1EZXB0aCA4IC1Db21wcmVzcwogICAgJHBheWxvYWQgPSBbQXJyYXlTZWdtZW50W2J5dGVdXTo6bmV3KFtUZXh0LkVuY29kaW5nXTo6VVRGOC5HZXRCeXRlcygkcmVxdWVzdCkpCiAgICAkc29ja2V0LlNlbmRBc3luYygkcGF5bG9hZCwgW05ldC5XZWJTb2NrZXRzLldlYlNvY2tldE1lc3NhZ2VUeXBlXTo6VGV4dCwgJHRydWUsICR0aW1lci5Ub2tlbikuR2V0QXdhaXRlcigpLkdldFJlc3VsdCgpIHwgT3V0LU51bGwKICAgICRidWZmZXIgPSBbQXJyYXlTZWdtZW50W2J5dGVdXTo6bmV3KFtieXRlW11dOjpuZXcoMTYzODQpKQogICAgZG8gewogICAgICAgICRzdHJlYW0gPSBbSU8uTWVtb3J5U3RyZWFtXTo6bmV3KCkKICAgICAgICB0cnkgewogICAgICAgICAgICBkbyB7CiAgICAgICAgICAgICAgICAkbWVzc2FnZSA9ICRzb2NrZXQuUmVjZWl2ZUFzeW5jKCRidWZmZXIsICR0aW1lci5Ub2tlbikuR2V0QXdhaXRlcigpLkdldFJlc3VsdCgpCiAgICAgICAgICAgICAgICBpZiAoJG1lc3NhZ2UuTWVzc2FnZVR5cGUgLW5lIFtOZXQuV2ViU29ja2V0cy5XZWJTb2NrZXRNZXNzYWdlVHlwZV06OlRleHQpIHsgdGhyb3cgJ1JlbmRlcmVyIGRpc2Nvbm5lY3RlZCcgfQogICAgICAgICAgICAgICAgJHN0cmVhbS5Xcml0ZSgkYnVmZmVyLkFycmF5LCAwLCAkbWVzc2FnZS5Db3VudCkKICAgICAgICAgICAgICAgIGlmICgkc3RyZWFtLkxlbmd0aCAtZ3QgMTI1ODI5MTIpIHsgdGhyb3cgJ1JlbmRlcmVyIHJlc3BvbnNlIGV4Y2VlZGVkIGxpbWl0JyB9CiAgICAgICAgICAgIH0gdW50aWwgKCRtZXNzYWdlLkVuZE9mTWVzc2FnZSkKICAgICAgICAgICAgJHJlcGx5ID0gW1RleHQuRW5jb2RpbmddOjpVVEY4LkdldFN0cmluZygkc3RyZWFtLlRvQXJyYXkoKSkgfCBDb252ZXJ0RnJvbS1Kc29uCiAgICAgICAgfSBmaW5hbGx5IHsgJHN0cmVhbS5EaXNwb3NlKCkgfQogICAgfSB1bnRpbCAoJHJlcGx5LmlkIC1lcSAkc2NyaXB0OnNlcXVlbmNlKQogICAgaWYgKCRyZXBseS5lcnJvciAtb3IgJHJlcGx5LnJlc3VsdC5leGNlcHRpb25EZXRhaWxzKSB7IHRocm93ICJSZW5kZXJlciBjb21tYW5kIGZhaWxlZDogJG1ldGhvZCIgfQogICAgcmV0dXJuICRyZXBseS5yZXN1bHQKfQokaW5zcGVjdCA9IEAnCigoKSA9PiB7CiAgICBjb25zdCBtZXNzYWdlID0gZG9jdW1lbnQucXVlcnlTZWxlY3RvcignI21lc3NhZ2UtdGV4dCcpPy5pbm5lclRleHQudHJpbSgpOwogICAgY29uc3QgYnV0dG9uID0gZG9jdW1lbnQucXVlcnlTZWxlY3RvcignI21lc3NhZ2UtYnV0dG9uJyk7CiAgICBpZiAobWVzc2FnZSA9PT0gJ1RoaXMgYXBwIHVzZXMgY29va2llcyB0byByZXBvcnQgZXJyb3JzIGFuZCBhbm9ueW1vdXMgdXNhZ2UgaW5mb3JtYXRpb24uJyAmJgogICAgICAgIGJ1dHRvbj8uaW5uZXJUZXh0LnRyaW0oKSA9PT0gJ0FjY2VwdCcgJiYgYnV0dG9uLmdldENsaWVudFJlY3RzKCkubGVuZ3RoKSBidXR0b24uY2xpY2soKTsKICAgIHJldHVybiB7IGxhYmVsczogWy4uLmRvY3VtZW50LnF1ZXJ5U2VsZWN0b3JBbGwoJ3N2ZyBnLmdyYXBoLW5vZGUgdGV4dCcpXS5tYXAobiA9PiBuLnRleHRDb250ZW50LnRyaW0oKSksIG1lc3NhZ2UgfTsKfSkoKQonQAp0cnkgewogICAgJHNvY2tldC5Db25uZWN0QXN5bmMoJGVuZHBvaW50LCAkdGltZXIuVG9rZW4pLkdldEF3YWl0ZXIoKS5HZXRSZXN1bHQoKSB8IE91dC1OdWxsCiAgICAkc3RvcCA9IFtEYXRlVGltZV06OlV0Y05vdy5BZGRTZWNvbmRzKDMwKQogICAgZG8gewogICAgICAgICRzdGF0ZSA9IChJbnZva2UtUmVuZGVyZXIgJ1J1bnRpbWUuZXZhbHVhdGUnIEB7ZXhwcmVzc2lvbj0kaW5zcGVjdDsgcmV0dXJuQnlWYWx1ZT0kdHJ1ZX0pLnJlc3VsdC52YWx1ZQogICAgICAgIGlmIChAKCRzdGF0ZS5sYWJlbHMpLkNvdW50IC1lcSAxIC1hbmQgJHN0YXRlLmxhYmVsc1swXSAtY2VxICRFeHBlY3RlZCkgewogICAgICAgICAgICBpZiAoJEV4cGVjdGVkIC1jZXEgJ1NpZ21vaWQnIC1hbmQgJGVudjpORVRST05fR1JBUEhfQ0FQVFVSRSkgewogICAgICAgICAgICAgICAgJHNob3QgPSBJbnZva2UtUmVuZGVyZXIgJ1BhZ2UuY2FwdHVyZVNjcmVlbnNob3QnIEB7Zm9ybWF0PSdwbmcnfQogICAgICAgICAgICAgICAgW0lPLkZpbGVdOjpXcml0ZUFsbEJ5dGVzKCRlbnY6TkVUUk9OX0dSQVBIX0NBUFRVUkUsIFtDb252ZXJ0XTo6RnJvbUJhc2U2NFN0cmluZygkc2hvdC5kYXRhKSkKICAgICAgICAgICAgfQogICAgICAgICAgICByZXR1cm4KICAgICAgICB9CiAgICAgICAgU3RhcnQtU2xlZXAgLU1pbGxpc2Vjb25kcyAyNTAKICAgIH0gd2hpbGUgKFtEYXRlVGltZV06OlV0Y05vdyAtbHQgJHN0b3ApCiAgICB0aHJvdyAoIk5vIG1hdGNoaW5nIHJlbmRlcmVkIGdyYXBoLiBMYWJlbHM6IHswfS4gTWVzc2FnZTogezF9IiAtZiAoJHN0YXRlLmxhYmVscyAtam9pbiAnLCAnKSwgJHN0YXRlLm1lc3NhZ2UpCn0gZmluYWxseSB7ICRzb2NrZXQuRGlzcG9zZSgpOyAkdGltZXIuRGlzcG9zZSgpIH0K'))
+              $null=New-Item -ItemType Directory staging/models
+              $onnxBase='https://raw.githubusercontent.com/onnx/onnx/e1ac8e74b620bbdc7ba07f0440806bd93f651a28/'
+              $files=@(
+                  @('staging/models/test_ReLU.onnx',$($onnxBase+'onnx/backend/test/data/pytorch-converted/test_ReLU/model.onnx'),'E786D816F737440D4B8EC7FAF2B156A686B3C88D1BA3FE15F273B316791114A6'),
+                  @('staging/models/test_Sigmoid.onnx',$($onnxBase+'onnx/backend/test/data/pytorch-converted/test_Sigmoid/model.onnx'),'AFE8D7BD3BB6381D6EA07484737C1E5017E2A56FA3F9BA261C44E888B4677598'),
+                  @('staging/models/LICENSE-ONNX.txt',$($onnxBase+'LICENSE'),'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'),
+                  @("$noticeDir/LICENSE-dagre.txt",'https://raw.githubusercontent.com/dagrejs/dagre/29db69b74d65c494aafb4364a1cef65704f67552/LICENSE','6A349742A6CB219D5A2FC8D0844F6D89A6EFC62E20C664450D884FC7FF2D6015'),
+                  @("$noticeDir/LICENSE-graphlib.txt",'https://raw.githubusercontent.com/dagrejs/graphlib/b68a0f9131f35ce08b59a66f37b90e7d2de792e6/LICENSE','6A349742A6CB219D5A2FC8D0844F6D89A6EFC62E20C664450D884FC7FF2D6015')
+              )
+              foreach($file in $files){
+                  Invoke-WebRequest $file[1] -OutFile $file[0]
+                  if((Get-FileHash -LiteralPath $file[0]).Hash -cne $file[2]){throw "Unexpected viewer fixture or notice: $($file[0])"}
+                  "$($file[0])  $($file[1])  $($file[2])" | Add-Content -LiteralPath staging/models/来源.txt -Encoding utf8
+              }
+              @('@echo off','cd /d "%~dp0"','runtime\python.exe model-viewer.py %*') | Set-Content staging/打开模型.cmd -Encoding ascii
+          }
           $licenses=@(Get-ChildItem staging/runtime/libs -Recurse -Directory -Filter '*.dist-info')
           foreach($entry in $licenses){
               if($upstream -ceq 'google/sentencepiece' -and $tag -ceq 'v0.2.3' -and $entry.Name -ceq 'sentencepiece-0.2.3.dist-info'){
@@ -635,6 +715,9 @@ jobs:
           [IO.File]::WriteAllBytes((Join-Path (Resolve-Path staging) 'sample-window.py'),[Convert]::FromBase64String('IiIiU2hvdyB0aGUgYnVuZGxlZCBwcm9ncmFtJ3MgYWN0dWFsIG91dHB1dCBhbmQgZWRpdGFibGUgZXhhbXBsZSBpbiB0aGUgdXNlcidzIGJyb3dzZXIuIiIiCmltcG9ydCBodG1sCmltcG9ydCBvcwpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKaW1wb3J0IHN1YnByb2Nlc3MKaW1wb3J0IHN5cwpmcm9tIGh0dHAuc2VydmVyIGltcG9ydCBCYXNlSFRUUFJlcXVlc3RIYW5kbGVyLCBIVFRQU2VydmVyCmltcG9ydCB3ZWJicm93c2VyCgpST09UID0gUGF0aChfX2ZpbGVfXykucmVzb2x2ZSgpLnBhcmVudAoKCmNsYXNzIFNhbXBsZVdpbmRvdyhCYXNlSFRUUFJlcXVlc3RIYW5kbGVyKToKICAgIGRlZiBkb19HRVQoc2VsZik6CiAgICAgICAgaWYgc2VsZi5wYXRoICE9ICIvIiBvciBzZWxmLmhlYWRlcnMuZ2V0KCJIb3N0IikgIT0gZiIxMjcuMC4wLjE6e3NlbGYuc2VydmVyLnNlcnZlcl9wb3J0fSI6CiAgICAgICAgICAgIHNlbGYuc2VuZF9lcnJvcig0MDQpCiAgICAgICAgICAgIHJldHVybgogICAgICAgIHRyeToKICAgICAgICAgICAgcmVzdWx0ID0gc3VicHJvY2Vzcy5ydW4oCiAgICAgICAgICAgICAgICBbc3lzLmV4ZWN1dGFibGUsIHN0cihST09UIC8gInNhbXBsZS5weSIpXSwgY3dkPVJPT1QsIHRpbWVvdXQ9OTAsCiAgICAgICAgICAgICAgICBjYXB0dXJlX291dHB1dD1UcnVlLCBlbmNvZGluZz0idXRmLTgiLCBlcnJvcnM9InJlcGxhY2UiLAogICAgICAgICAgICAgICAgZW52PXsqKm9zLmVudmlyb24sICJQWVRIT05JT0VOQ09ESU5HIjogInV0Zi04In0sCiAgICAgICAgICAgICkKICAgICAgICAgICAgb3V0cHV0ID0gcmVzdWx0LnN0ZG91dCArIHJlc3VsdC5zdGRlcnIKICAgICAgICAgICAgc3VjY2VzcyA9IHJlc3VsdC5yZXR1cm5jb2RlID09IDAKICAgICAgICBleGNlcHQgc3VicHJvY2Vzcy5UaW1lb3V0RXhwaXJlZDoKICAgICAgICAgICAgb3V0cHV0LCBzdWNjZXNzID0gIui/kOihjOi2hei/hyA5MCDnp5LvvIzor7fmo4Dmn6XmoLfkvovlkozkvp3otZbjgIIiLCBGYWxzZQogICAgICAgIG5hbWUgPSBodG1sLmVzY2FwZSgoUk9PVCAvICLova/ku7blkI3np7AudHh0IikucmVhZF90ZXh0KGVuY29kaW5nPSJ1dGYtOC1zaWciKS5zdHJpcCgpKQogICAgICAgIHNhbXBsZSA9IGh0bWwuZXNjYXBlKChST09UIC8gInNhbXBsZS5weSIpLnJlYWRfdGV4dChlbmNvZGluZz0idXRmLTgtc2lnIikpCiAgICAgICAgcGFnZSA9IGYiIiI8IWRvY3R5cGUgaHRtbD48aHRtbCBsYW5nPSJ6aC1DTiI+PG1ldGEgY2hhcnNldD0idXRmLTgiPjx0aXRsZT57bmFtZX08L3RpdGxlPgo8c3R5bGU+Ym9keXt7Zm9udDoxN3B4IHN5c3RlbS11aSxzYW5zLXNlcmlmO21hcmdpbjozNnB4O21heC13aWR0aDoxMTAwcHh9fXByZXt7d2hpdGUtc3BhY2U6cHJlLXdyYXA7b3ZlcmZsb3ctd3JhcDphbnl3aGVyZTtwYWRkaW5nOjE2cHg7YmFja2dyb3VuZDojZjNmNWY3fX1idXR0b257e3BhZGRpbmc6OHB4IDE2cHh9fTwvc3R5bGU+CjxoMT57bmFtZX08L2gxPjxmb3JtIGFjdGlvbj0iLyI+PGJ1dHRvbj7ph43mlrDov5DooYzmoLfkvos8L2J1dHRvbj48L2Zvcm0+CjxoMj7ov5DooYzovpPlh7o8L2gyPjxwcmUgaWQ9Im91dHB1dCI+e2h0bWwuZXNjYXBlKG91dHB1dCl9PC9wcmU+CjxoMj7lvZPliY3moLfkvos8L2gyPjxwPuWPr+S7peWcqOino+WOi+ebruW9lee8lui+kSBzYW1wbGUucHnvvIzlho3ngrnlh7vph43mlrDov5DooYzjgII8L3A+PHByZT57c2FtcGxlfTwvcHJlPjwvaHRtbD4iIiIKICAgICAgICBib2R5ID0gcGFnZS5lbmNvZGUoInV0Zi04IikKICAgICAgICBzZWxmLnNlbmRfcmVzcG9uc2UoMjAwIGlmIHN1Y2Nlc3MgZWxzZSA0MjIpCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQ29udGVudC1UeXBlIiwgInRleHQvaHRtbDsgY2hhcnNldD11dGYtOCIpCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQ29udGVudC1MZW5ndGgiLCBzdHIobGVuKGJvZHkpKSkKICAgICAgICBzZWxmLnNlbmRfaGVhZGVyKCJDYWNoZS1Db250cm9sIiwgIm5vLXN0b3JlIikKICAgICAgICBzZWxmLmVuZF9oZWFkZXJzKCkKICAgICAgICBzZWxmLndmaWxlLndyaXRlKGJvZHkpCgoKaWYgX19uYW1lX18gPT0gIl9fbWFpbl9fIjoKICAgIG9zLmVudmlyb25bIkhGX0hVQl9PRkZMSU5FIl0gPSAiMSIKICAgIHdpdGggSFRUUFNlcnZlcigoIjEyNy4wLjAuMSIsIDApLCBTYW1wbGVXaW5kb3cpIGFzIHNlcnZlcjoKICAgICAgICB1cmwgPSBmImh0dHA6Ly8xMjcuMC4wLjE6e3NlcnZlci5zZXJ2ZXJfcG9ydH0vIgogICAgICAgIGlmIGxlbihzeXMuYXJndikgPT0gMyBhbmQgc3lzLmFyZ3ZbMV0gPT0gIi0tcmVhZHktZmlsZSI6CiAgICAgICAgICAgIFBhdGgoc3lzLmFyZ3ZbMl0pLndyaXRlX3RleHQodXJsLCBlbmNvZGluZz0iYXNjaWkiKQogICAgICAgIGVsc2U6CiAgICAgICAgICAgIHByaW50KHVybCwgZmx1c2g9VHJ1ZSkKICAgICAgICAgICAgd2ViYnJvd3Nlci5vcGVuKHVybCkKICAgICAgICBzZXJ2ZXIuc2VydmVfZm9yZXZlcigpCg=='))
           @('@echo off','cd /d "%~dp0"','runtime\python.exe sample-window.py %*')|Set-Content staging/运行示例.cmd -Encoding ascii
           if(@(Get-ChildItem staging/runtime/libs -File -Recurse|Where-Object {$_.Name -imatch '\.(?:safetensors|pt|pth\.tar|onnx|ckpt|h5|tflite|gguf|weights)$'}).Count){throw 'Bundled model weights require individual license review'}
+          if(Test-Path -LiteralPath staging/model-viewer.py){
+              '双击「打开模型.cmd」，使用系统浏览器打开自己的模型，也可以把模型文件拖到此启动器。models 目录附两个 ONNX 计算图。自动验证样例使用 Windows 的 Microsoft Edge，在本机浏览器中读取图并核对算子。' | Add-Content -LiteralPath staging/使用说明.txt -Encoding utf8
+          }
           $package="$env:DISTRIBUTION-$tag-windows-x64.zip"
           [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path staging).Path,(Join-Path (Resolve-Path delivery).Path $package))
           "PACKAGE_NAME=$package" >> $env:GITHUB_ENV
@@ -713,8 +796,12 @@ jobs:
               $env:PYTHONUTF8='1'
               $oldPath=$env:PATH
               $env:PATH="$env:SystemRoot\System32"
+              if(Test-Path -LiteralPath model-viewer.py){$env:NETRON_GRAPH_CAPTURE=Join-Path (Split-Path $coverPath) 'verified-graph.png'}
               $result=@(& ./runtime/python.exe sample.py)
-              if($LASTEXITCODE -ne 0 -or $result.Count -lt 3 -or $result[-1] -cnotmatch '^Verified [2-6] published examples\z'){throw 'Packaged official examples failed'}
+              $sampleExit=$LASTEXITCODE
+              if($env:NETRON_GRAPH_CAPTURE){Remove-Item Env:NETRON_GRAPH_CAPTURE}
+
+              if($sampleExit -ne 0 -or $result.Count -lt 3 -or $result[-1] -cnotmatch '^Verified [2-6] published examples\z'){throw 'Packaged official examples failed'}
               $window=Start-Process $env:ComSpec -ArgumentList ('/d /c 运行示例.cmd --ready-file "'+$ready+'"') -WorkingDirectory $PWD.Path -PassThru
               try{
                   $until=[datetime]::UtcNow.AddSeconds(60)
@@ -736,6 +823,11 @@ jobs:
               }
               $proof=($result -join '; ')
           } finally {$env:PATH=$oldPath;Pop-Location}
+          if($env:DISTRIBUTION -ceq 'netron'){
+              $graph='delivery/verified-graph.png'
+              if(!(Test-Path -LiteralPath $graph) -or (Get-Item -LiteralPath $graph).Length -lt 8000){throw 'Model graph capture missing or blank'}
+              Move-Item -LiteralPath $graph -Destination 'delivery/cover.png' -Force
+          }
           if(!$proof){throw 'Missing functional result'}
           $sha=(Get-FileHash "delivery/$package").Hash.ToLowerInvariant()
           "$sha  $package"|Set-Content delivery/SHA256SUMS.txt -Encoding ascii
