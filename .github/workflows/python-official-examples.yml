@@ -2,7 +2,7 @@
 # offline-test: fairlearn/fairlearn ai v0.15.0
 # offline-test: fraunhoferportugal/tsfel ai v0.3.0
 # retry-failed-run: 46705293615
-# retry-failed-run: 47044077381
+# retry-failed-run: 47044620641
 # retry-failed-run: 46773315979
 # offline-test: google/sentencepiece ai v0.2.3
 # offline-test: openvinotoolkit/openvino ai 2026.5.0
@@ -194,8 +194,8 @@ jobs:
                           dict(operation="group-selection-difference", predicted=[1, 0, 0, 0], expected=0.5, source=source)]
               if category == "ai" and filename == "tsfel-0.3.0-py3-none-any.whl" and name == "tsfel":
                   source = "https://github.com/fraunhoferportugal/tsfel/blob/v0.3.0/tsfel/feature_extraction/features.py"
-                  return [dict(operation="extract-signal-features", signal=[1, -2, 3], expected=[14, 4.0], source=source),
-                          dict(operation="extract-signal-features", signal=[0, 2, 4], expected=[20, 2.0], source=source)]
+                  return [dict(operation="extract-signal-features", signal=[1, -2, 3], expected=[14.0, 4.0], source=source),
+                          dict(operation="extract-signal-features", signal=[0, 2, 4], expected=[20.0, 2.0], source=source)]
               if category == "ai" and name == "adaptive" and filename == "adaptive-1.5.5-py3-none-any.whl":
                   source = "https://github.com/python-adaptive/adaptive/blob/v1.5.5/adaptive/learner/learner1D.py"
                   return [
