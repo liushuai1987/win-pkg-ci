@@ -1,4 +1,8 @@
 # reviewed-offline-tests: v1
+# offline-test: fairlearn/fairlearn ai v0.15.0
+# offline-test: fraunhoferportugal/tsfel ai v0.3.0
+# retry-failed-run: 46705293615
+# retry-failed-run: 46794991753
 # offline-test: google/sentencepiece ai v0.2.3
 # offline-test: openvinotoolkit/openvino ai 2026.5.0
 # offline-test: imageio/imageio short-video v2.38.2
@@ -183,6 +187,14 @@ jobs:
           def extract_cases(distribution, category, wheel=None, sdist=None):
               name = re.sub(r"[-_.]+", "-", distribution.lower())
               filename = Path(wheel).name if wheel else ""
+              if category == "ai" and filename == "fairlearn-0.15.0-py3-none-any.whl" and name == "fairlearn":
+                  source = "https://github.com/fairlearn/fairlearn/blob/v0.15.0/fairlearn/metrics/_fairness_metrics.py"
+                  return [dict(operation="group-selection-difference", predicted=[1, 1, 0, 0], expected=1.0, source=source),
+                          dict(operation="group-selection-difference", predicted=[1, 0, 0, 0], expected=0.5, source=source)]
+              if category == "ai" and filename == "tsfel-0.3.0-py3-none-any.whl" and name == "tsfel":
+                  source = "https://github.com/fraunhoferportugal/tsfel/blob/v0.3.0/tsfel/feature_extraction/features.py"
+                  return [dict(operation="extract-signal-features", signal=[1, -2, 3], expected=[14, 4.0], source=source),
+                          dict(operation="extract-signal-features", signal=[0, 2, 4], expected=[20, 2.0], source=source)]
               if category == "ai" and name == "adaptive" and filename == "adaptive-1.5.5-py3-none-any.whl":
                   source = "https://github.com/python-adaptive/adaptive/blob/v1.5.5/adaptive/learner/learner1D.py"
                   return [
@@ -614,6 +626,20 @@ jobs:
                           if not compare(actual, case["expected"]):
                               raise ValueError(f"Unexpected Opik text similarity: {actual}")
                           print(f"Opik text similarity {case['output']!r}, {case['reference']!r} => {actual}")
+                          continue
+                      if case.get("operation") == "group-selection-difference":
+                          from fairlearn.metrics import demographic_parity_difference
+                          actual = demographic_parity_difference([1, 0, 1, 0], case["predicted"], sensitive_features=["a", "a", "b", "b"])
+                          if not compare(float(actual), case["expected"]):
+                              raise ValueError(f"Unexpected group selection-rate difference: {actual}")
+                          print(f"Group selection-rate difference: {actual}")
+                          continue
+                      if case.get("operation") == "extract-signal-features":
+                          from tsfel.feature_extraction.features import abs_energy, mean_abs_diff
+                          actual = [float(abs_energy(case["signal"])), float(mean_abs_diff(case["signal"]))]
+                          if not compare(actual, case["expected"]):
+                              raise ValueError(f"Unexpected energy and mean absolute difference: {actual}")
+                          print(f"Extracted time-series features: {actual}")
                           continue
                       if case.get("operation") == "adaptive-sampling":
                           from adaptive import Learner1D
