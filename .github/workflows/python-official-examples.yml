@@ -3,7 +3,7 @@
 # offline-test: fraunhoferportugal/tsfel ai v0.3.0
 # retry-failed-run: 46705293615
 # retry-failed-run: 47044620641
-# retry-failed-run: 47044643879
+# retry-failed-run: 47047176607
 # offline-test: stanfordmlgroup/ngboost ai v0.6.1
 # offline-test: google/sentencepiece ai v0.2.3
 # offline-test: openvinotoolkit/openvino ai 2026.5.0
@@ -977,6 +977,7 @@ jobs:
               $key=$dep.metadata.name.ToLowerInvariant()+'/'+$dep.metadata.version
               # Exact publisher wheels whose legacy metadata omits an SPDX expression.
               $taggedNotices=@{
+                  'autograd-gamma/0.4.2'=@('6bf89881ccb5c320ec10927410d6da816bc628b17183f4dee674e6d757ab5552','Homepage','https://github.com/CamDavidsonPilon/autograd-gamma','autograd_gamma-0.4.2.dist-info/LICENSE','224EF7498546F6F39250EA4827954719646C66B0BD757E15031A5C39811F69E8','MIT')
                   'tiktoken/0.14.0'=@('087538c080e5ff421abd3a0785ed63c5111d06af98e6cd0d374dbe5969147ca3','homepage','https://github.com/openai/tiktoken','tiktoken-0.14.0.dist-info/licenses/LICENSE','258463FC3788F1F9B6A3F1820D8A87481AC24018D53167597E25D3E9031851CA','MIT')
                   'python-dateutil/2.9.0.post0'=@('a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427','Source','https://github.com/dateutil/dateutil','python_dateutil-2.9.0.post0.dist-info/LICENSE','BA00F51A0D92823B5A1CDE27D8B5B9D2321E67ED8DA9BC163EFF96D5E17E577E','Apache-2.0 OR BSD')
                   'fastuuid/0.14.0'=@('d9e4332dc4ba054434a9594cbfaf7823b57993d7d8e7267831c3e059857cf397','homepage','https://github.com/thedrow/fastuuid/','fastuuid-0.14.0.dist-info/licenses/LICENSE','F2D777424C4855292AA8472169AD34C75406FAD60622AFCCCFE30BE868586FAE','BSD')
@@ -1213,6 +1214,16 @@ jobs:
                   $claims=$false
               }
               $forecastDependencies=@{
+                  'pandas/2.3.3'=@{wheel='a16dcec078a01eeef8ee61bf64074b4e524a2a3f4b3be9326420cabe59c4778b'; source='e05e1af93b977f7eafa636d043f9f94c7ee3ac81af99c13508215942e64c993b'; notices=@{
+                          'pandas-2.3.3.dist-info/LICENSE'='533EB6D0B98E5BE3DDD12DCE97BE35DD11282F5C47CDF8D08C81756FD5D70A26'
+                  }}
+                  'mpmath/1.3.0'=@{wheel='a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c'; source='7a28eb2a9774d00c7bc92411c19a89209d5da7c4c9a9e227be8330a23a25b91f'; notices=@{
+                          'mpmath-1.3.0.dist-info/LICENSE'='C26CAE81DA4508E5E249985777A33821F183223EBB74D7F8CFBF90FE7EEF2FB7'
+                  }}
+                  'sympy/1.14.0'=@{wheel='e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5'; source='d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517'; notices=@{
+                          'sympy/parsing/latex/LICENSE.txt'='007BC30A58FA40A996E772047120DE4EAF31F5110E4F9C3B5F93FCDFBE2EACA1'
+                          'sympy-1.14.0.dist-info/licenses/LICENSE'='07A5E9819F727B4986AD2829C7A29A6320D42575F720EB24D71B7FEF573A0286'
+                  }}
                   'cycler/0.12.1'=@{wheel='85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30'; source='88bb128f02ba341da8ef447245a9e138fae777f6a23943da4540077d3601eb1c'; notices=@{
                           'cycler-0.12.1.dist-info/LICENSE'='F1218143D766DA3FEA66F13396B7F15DF46A83303F29BF96BA6E98EB4D42F408'
                   }}
