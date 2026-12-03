@@ -17,7 +17,7 @@
 # offline-test: huggingface/transformers ai v5.25.1
 # offline-test: comet-ml/opik ai 2.4.4
 # retry-failed-run: 46941139075
-# retry-failed-run: 46939162839
+# retry-failed-run: 47006888608
 name: Offline official Python examples
 run-name: ${{ inputs.upstream }} @ ${{ inputs.release_tag }} [${{ inputs.category }}]
 on:
@@ -927,6 +927,7 @@ jobs:
               }
               if(!$claims -and !$meta.info.license_expression -and $meta.info.license -ceq 'PSFL' -and $meta.info.classifiers -ccontains 'License :: OSI Approved :: Python Software Foundation License'){$claims='PSF-2.0'}
               $reviewed=@{
+                  'orjson/3.13.0'='d1de5eb04485110c5da4c657e49168995d55e076b1ce60f1a042e254f4186c4f'
                   'certifi/2026.11.20'='af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e'
                   'colorama/0.4.6'='08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44'
                   'tqdm/4.70.1'='cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4'
@@ -934,6 +935,10 @@ jobs:
               $key=$dep.metadata.name.ToLowerInvariant()+'/'+$dep.metadata.version
               # Exact publisher wheels whose legacy metadata omits an SPDX expression.
               $taggedNotices=@{
+                  'tiktoken/0.14.0'=@('087538c080e5ff421abd3a0785ed63c5111d06af98e6cd0d374dbe5969147ca3','homepage','https://github.com/openai/tiktoken','tiktoken-0.14.0.dist-info/licenses/LICENSE','258463FC3788F1F9B6A3F1820D8A87481AC24018D53167597E25D3E9031851CA','MIT')
+                  'python-dateutil/2.9.0.post0'=@('a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427','Source','https://github.com/dateutil/dateutil','python_dateutil-2.9.0.post0.dist-info/LICENSE','BA00F51A0D92823B5A1CDE27D8B5B9D2321E67ED8DA9BC163EFF96D5E17E577E','Apache-2.0 OR BSD')
+                  'fastuuid/0.14.0'=@('d9e4332dc4ba054434a9594cbfaf7823b57993d7d8e7267831c3e059857cf397','homepage','https://github.com/thedrow/fastuuid/','fastuuid-0.14.0.dist-info/licenses/LICENSE','F2D777424C4855292AA8472169AD34C75406FAD60622AFCCCFE30BE868586FAE','BSD')
+                  'hyperframe/6.1.0'=@('b03380493a519fce58ea5af42e4a42317bf9bd425596f7a0835ffce80f1a42e5','Source','https://github.com/python-hyper/hyperframe/','hyperframe-6.1.0.dist-info/LICENSE','763A9342A04DF62046C9DC748A5287934EB0A5331C6863B3CA0AEE20E18CB4ED','MIT')
                   'adaptive/1.5.5'=@('286304f7f836a17e2aa3a8ca4998795f9def074ca1bec7173e2102d239bced34','repository','https://github.com/python-adaptive/adaptive','adaptive-1.5.5.dist-info/LICENSE','FA8AF7D495C1A6CFFE78ACD0FECCBE63926901098A5B7B0F3F7146B9602D2BB8','BSD-3-Clause')
                   'async-timeout/5.0.1'=@('39e3809566ff85354557ec2398b55e096c8364bacac9405a7a1fa429e77fe76c','Homepage','https://github.com/aio-libs/async-timeout','async_timeout-5.0.1.dist-info/LICENSE','E18D7BB8F513E2C46BB585C94B585BD30720DD3CCB21DDB0786F72D16658F92C','Apache-2.0')
                   'distro/1.9.0'=@('7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2','Homepage','https://github.com/python-distro/distro','distro-1.9.0.dist-info/LICENSE','CB5E8E7E5F4A3988E1063C142C60DC2DF75605F4C46515E776E3ACA6DF976E14','Apache-2.0')
@@ -1141,6 +1146,7 @@ jobs:
                   if((Get-FileHash -LiteralPath $notice).Hash -ceq 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30'){$claims='Apache-2.0'}
               }
               $regexWheels=@{
+                  'regex/2026.12.2'='db28a597e7fb4a1aa7b74a4741afd704f0bfd6b654f4c3b153c462bef38c1f00'
                   'regex/2026.11.30'='da52ca36c2378cb3d4f35fc99ddd57a874286d183cad43fb12cb923f6b2e7b41'
                   'regex/2026.4.4'='db0ac18435a40a2543dbb3d21e161a6c78e33e8159bd2e009343d224bb03bb1b'
               }
